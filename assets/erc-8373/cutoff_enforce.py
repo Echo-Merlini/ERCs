@@ -157,6 +157,15 @@ def admit(bindings, consumer_cutoff, artifact):
                     "evidence": "unverifiable", "unverifiable_reason": bad,
                     "decision": project("unverifiable"), "rule": "chain_malformed"}
         prev_b, prev_anchor = cur, b["binding_anchor_time"]
+    # MALFORMED chain, third shape (CryptoGeekPT, eth-magicians t/29225/45): a revocation anchored BEFORE the binding's activation
+    # boundary (R < B). The text requires R >= B, and without this check an artifact in [R, B) is both before the baseline
+    # (pre_baseline, admitted) and at/after the revocation (authority_revoked), so "exactly one state" fails. Rejected fail-closed,
+    # like activation_before_anchor. R == B stays valid: an empty in-force interval.
+    if any(b.get("binding_anchor_time") is not None and isinstance(b.get("revoked_at"), int)
+           and b["revoked_at"] < activation_of(bindings, b) for b in bindings):
+        return {"resolved": None, "resolved_pq_pubkey": None, "resolution_reason": "chain_malformed",
+                "evidence": "unverifiable", "unverifiable_reason": "revocation_before_activation",
+                "decision": project("unverifiable"), "rule": "chain_malformed"}
     resolved, reason = resolve_in_force(bindings, at)
     if resolved is None:
         # Chain resolved and non-empty; nothing ANCHORED governs at `at`. First the fail-closed cause
