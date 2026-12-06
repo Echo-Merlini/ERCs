@@ -82,6 +82,30 @@ def resolve_in_force(bindings, at_time):
     return latest, "resolved_at_anchor_time"
 
 
+def as_of(bindings, at):
+    """The chain AS IT STOOD at `at`: the statements anchored at or before it. A binding anchored after
+    `at` is not yet on record, and a revocation anchored after `at` has not happened yet, so neither can
+    change the decision for an artifact anchored at `at` (non-retroactivity). Every malformed shape is
+    therefore judged from the anchor time of the later of the statements that create it, and reaches
+    only artifacts anchored at or after it.
+    One exception keeps the published pre_baseline semantics: if no ANCHORED binding is on record yet,
+    the earliest-anchored binding is read for the pre_baseline classification only, unrevoked and with
+    its own anchor as B. It never governs: `at` is before its anchor."""
+    view = []
+    for b in bindings:
+        if b.get("binding_anchor_time") is not None and b["binding_anchor_time"] > at:
+            continue
+        if b.get("revoked_at") is not None and b["revoked_at"] > at:
+            b = {k: v for k, v in b.items() if k != "revoked_at"}
+        view.append(b)
+    if not any(b.get("binding_anchor_time") is not None for b in view):
+        anchored = [b for b in bindings if b.get("binding_anchor_time") is not None]
+        if anchored:
+            first = min(anchored, key=lambda x: x["binding_anchor_time"])
+            view.append({k: v for k, v in first.items() if k not in ("revoked_at", "activated_at")})
+    return view
+
+
 def apply_revocations(bindings, revocations):
     if bindings is None:                                  # unavailable chain stays unavailable
         return None
@@ -127,6 +151,9 @@ def admit(bindings, consumer_cutoff, artifact):
     if len(bindings) == 0:
         return {"resolved": None, "resolved_pq_pubkey": None, "resolution_reason": "no_bindings_in_chain",
                 "evidence": "refuted", "decision": project("refuted"), "rule": "no_bindings_in_chain"}
+    # From here on, decide against the chain as it stood at `at` (see as_of). A malformation that only
+    # appears once a later statement is anchored does not reach artifacts anchored before that statement.
+    bindings = as_of(bindings, at)
     # MALFORMED chain: a binding's authority may begin at its anchor or LATER (activated_at), never before.
     # An activated_at BEFORE binding_anchor_time would let an optional field reopen the retroactive-authority
     # path §states forbids (an activated_at=0 baseline governing an artifact anchored before it existed), so
@@ -160,14 +187,12 @@ def admit(bindings, consumer_cutoff, artifact):
     # MALFORMED chain, third shape: a binding revoked before its own activation boundary (R < B).
     # The in-force states assume R >= B. With R < B an artifact in [R, B) would be both pre_baseline
     # (t < B) and authority_revoked (t >= R), and pre_baseline would admit it classical-only after the
-    # owner had revoked the key. The malformation exists only once both the revocation and its target
-    # are anchored, so it reaches artifacts anchored at or after max(R, target anchor); an earlier
-    # artifact resolves as if the revocation did not exist (a revocation never changes an earlier
-    # result, and a revocation anchored before its target cannot reach back past the target). Otherwise a scheduled successor revoked
-    # before activation, which its own key may authorize, would void the predecessor's whole history.
-    # R == B is allowed: the binding has an empty in-force interval.
+    # owner had revoked the key. Through as_of, the malformation exists only once both the revocation and
+    # its target are anchored, so it reaches artifacts anchored at or after max(R, target anchor); an
+    # earlier artifact resolves as if the revocation did not exist. Otherwise a scheduled successor
+    # revoked before activation, which its own key may authorize, would void the predecessor's whole
+    # history. R == B is allowed: the binding has an empty in-force interval.
     if any(b.get("binding_anchor_time") is not None and b.get("revoked_at") is not None
-           and b["revoked_at"] <= at and b["binding_anchor_time"] <= at
            and b["revoked_at"] < activation_of(bindings, b) for b in bindings):
         return {"resolved": None, "resolved_pq_pubkey": None, "resolution_reason": "chain_malformed",
                 "evidence": "unverifiable", "unverifiable_reason": "revocation_before_activation",
